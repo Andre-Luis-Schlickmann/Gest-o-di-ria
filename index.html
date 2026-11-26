@@ -34,6 +34,13 @@
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { scrollbar-width: none; }
     .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+    .board-scroll::-webkit-scrollbar { height: 12px; }
+    .board-scroll::-webkit-scrollbar-track { background: #e2e8f0; border-radius: 8px; }
+    .board-scroll::-webkit-scrollbar-thumb { background: #94a3b8; border-radius: 8px; border: 2px solid #e2e8f0; }
+    .board-scroll::-webkit-scrollbar-thumb:hover { background: #64748b; }
+    .col-scroll::-webkit-scrollbar { width: 6px; }
+    .col-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 6px; }
+    .board-scroll.panning, .board-scroll.panning * { cursor: grabbing !important; user-select: none; }
     textarea, input, select { font-size: 16px; } /* evita zoom automático no iPhone */
     @media (min-width: 768px) { textarea, input, select { font-size: 14px; } }
   </style>
@@ -139,7 +146,7 @@
             <p class="text-xs text-slate-400 mb-2">Marque as que aparecem (no quadro e no cronograma), use as setas para mudar a ordem e o lápis para renomear.</p>
             <div id="col-panel-list" class="divide-y divide-slate-100"></div>
           </div>
-          <div id="board" class="flex gap-3 overflow-x-auto snap-x snap-mandatory md:snap-none pb-4 -mx-4 px-4 md:-mx-6 md:px-6 items-start"></div>
+          <div id="board" class="board-scroll flex gap-3 overflow-x-auto overflow-y-hidden snap-x snap-mandatory md:snap-none pb-3 -mx-4 px-4 md:-mx-6 md:px-6 items-start"></div>
         </section>
 
         <!-- CRONOGRAMA -->
@@ -209,8 +216,13 @@
         </section>
 
         <!-- CONCLUÍDAS -->
-        <section id="view-concluidas" class="view space-y-5 hidden">
-          <div id="done-list" class="space-y-5"></div>
+        <section id="view-concluidas" class="view hidden">
+          <div class="flex flex-wrap items-center gap-2 mb-3">
+            <div class="group-toggle flex items-center gap-1 p-1 bg-slate-200/60 rounded-lg"></div>
+            <div id="done-range" class="flex items-center gap-1 p-1 bg-slate-200/60 rounded-lg"></div>
+            <span id="done-total" class="text-xs text-slate-500 ml-auto"></span>
+          </div>
+          <div id="done-board" class="board-scroll flex gap-3 overflow-x-auto overflow-y-hidden snap-x snap-mandatory md:snap-none pb-3 -mx-4 px-4 md:-mx-6 md:px-6 items-start"></div>
         </section>
 
         <!-- BUSCA -->
@@ -380,6 +392,7 @@
     calMonth: new Date().getMonth(),
     noteDate: null,
     doneLimit: 60,
+    doneRange: '30',
     showDoneToday: false
   };
 
@@ -460,10 +473,42 @@
     return `<span title="${esc(n)}" class="${size} rounded-full inline-flex items-center justify-center font-semibold text-slate-700 flex-shrink-0" style="background:${personColor(n)}">${esc(initials(n))}</span>`;
   }
   const meAvatar = (size = 'w-6 h-6') => `<span title="Eu" class="${size} rounded-full inline-flex items-center justify-center flex-shrink-0" style="background:#bfd5f7;color:#1e3a8a">${icon('user', 'w-3 h-3')}</span>`;
+  // ----- Nomes de pessoas: "Elvis", "elvis", "Elvis." e "Élvis" contam como a mesma pessoa -----
+  const cleanName = n => String(n || '').replace(/\s+/g, ' ').trim().replace(/[.,;:!?\-]+$/, '').trim();
+  const personKey = n => cleanName(n).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+  // Para cada pessoa, usa a grafia mais usada
+  function personCanon() {
+    const byKey = {};
+    S.activities.forEach(a => {
+      const c = cleanName(a.responsible); if (!c) return;
+      const k = personKey(c); if (!k) return;
+      (byKey[k] = byKey[k] || {})[c] = (byKey[k][c] || 0) + 1;
+    });
+    const map = {};
+    Object.entries(byKey).forEach(([k, spellings]) => {
+      map[k] = Object.entries(spellings).sort((x, y) => y[1] - x[1] || x[0].length - y[0].length || x[0].localeCompare(y[0], 'pt-BR'))[0][0];
+    });
+    return map;
+  }
+  function canonPerson(n, map = personCanon()) {
+    const c = cleanName(n);
+    if (!c) return '';
+    return map[personKey(c)] || c;
+  }
   function people() {
+    const map = personCanon();
     const count = {};
-    S.activities.forEach(a => { const r = (a.responsible || '').trim(); if (r) count[r] = (count[r] || 0) + 1; });
+    S.activities.forEach(a => { const r = canonPerson(a.responsible, map); if (r) count[r] = (count[r] || 0) + 1; });
     return Object.keys(count).sort((a, b) => count[b] - count[a] || a.localeCompare(b, 'pt-BR'));
+  }
+  // Corrige no banco os nomes gravados de jeitos diferentes (roda sozinho ao carregar)
+  function fixPersonNames() {
+    const map = personCanon();
+    S.activities.forEach(a => {
+      if (!a.responsible) return;
+      const c = canonPerson(a.responsible, map);
+      if (c !== a.responsible) { a.responsible = c; saveAct(a); }
+    });
   }
 
   function dateLabel(s) {
@@ -661,6 +706,7 @@
     }, e => { console.error(e); setCloudStatus(false, 'Erro: ' + (e.code || '')); }));
     unsubs.push(onSnapshot(colRef('activities'), snap => {
       S.activities = snap.docs.map(d => d.data());
+      fixPersonNames();
       render();
     }, e => { console.error(e); setCloudStatus(false, 'Erro: ' + (e.code || '')); }));
     unsubs.push(onSnapshot(colRef('dailyNotes'), snap => {
@@ -813,21 +859,57 @@
     document.getElementById('hoje-list').innerHTML = html;
   }
 
+  // Concluídas: quadro por categoria (ou responsável), com filtro de período
   function renderConcluidas() {
-    const done = S.activities.filter(a => !a.archived && isDone(a))
+    renderGroupToggle();
+    const t = today();
+    const RANGES = [['7', '7 dias'], ['30', '30 dias'], ['90', '90 dias'], ['all', 'Tudo']];
+    document.getElementById('done-range').innerHTML = RANGES.map(([v, l]) =>
+      `<button data-action="done-range" data-val="${v}" class="px-2.5 py-1.5 rounded-md text-xs font-medium transition ${S.doneRange === v ? 'bg-white shadow-sm text-slate-900' : 'text-slate-500 hover:text-slate-700'}">${l}</button>`).join('');
+
+    const from = S.doneRange === 'all' ? '' : addDays(t, -Number(S.doneRange) + 1);
+    const done = S.activities.filter(a => !a.archived && isDone(a) && (localDate(a.completedAt) || '') >= from)
       .sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
-    const shown = done.slice(0, S.doneLimit);
-    const groups = new Map();
-    shown.forEach(a => {
-      const k = localDate(a.completedAt) || 'sem';
-      if (!groups.has(k)) groups.set(k, []);
-      groups.get(k).push(a);
-    });
-    let html = [...groups.entries()].map(([k, list]) =>
-      groupHTML(k === 'sem' ? 'Sem data' : esc(dateLabel(k) === 'Hoje' || dateLabel(k) === 'Ontem' ? dateLabel(k) : longDate(k)), list, { tone: 'slate' })).join('');
-    if (!done.length) html = '<div class="text-center py-12 text-sm text-slate-400">Nenhuma atividade concluída ainda.</div>';
-    if (done.length > S.doneLimit) html += `<button data-action="more-done" class="w-full py-2.5 text-sm font-medium text-brand-600 hover:bg-white rounded-lg">Mostrar mais</button>`;
-    document.getElementById('done-list').innerHTML = html;
+    document.getElementById('done-total').textContent = `${done.length} concluída${done.length === 1 ? '' : 's'} no período`;
+
+    let keys;
+    if (S.groupBy === 'person') keys = orderKeys(done.map(groupKeyOf));
+    else {
+      const used = new Set(done.map(groupKeyOf));
+      const known = new Set(S.categories.map(c => c.name));
+      keys = S.categories.map(c => c.name).filter(n => used.has(n)).concat(orderKeys([...used].filter(k => !known.has(k))));
+    }
+
+    const boardEl = document.getElementById('done-board');
+    rememberBoardScroll('done-board');
+    if (!keys.length) {
+      boardEl.innerHTML = '<div class="w-full text-center py-12 text-sm text-slate-400">Nenhuma atividade concluída neste período.</div>';
+      return;
+    }
+    boardEl.innerHTML = keys.map(k => {
+      const m = groupMeta(k);
+      const list = done.filter(a => groupKeyOf(a) === k);
+      const lateN = list.filter(a => a.dueDate && localDate(a.completedAt) > a.dueDate).length;
+      return `
+        <div class="board-col snap-start flex-shrink-0 w-[82vw] sm:w-72 max-h-full rounded-xl flex flex-col" style="background:${m.color}33">
+          <div class="px-3 pt-2.5 pb-2 rounded-t-xl" style="border-top:4px solid ${m.color}">
+            <div class="flex items-center justify-between gap-2">
+              <span class="flex items-center gap-2 min-w-0 font-semibold text-sm text-slate-800">
+                ${m.person ? (k ? avatar(k) : meAvatar()) : `<span class="w-2.5 h-2.5 rounded-full flex-shrink-0" style="background:${m.color}"></span>`}
+                <span class="truncate">${esc(m.name)}</span>
+              </span>
+              <span class="flex items-center gap-1.5 text-xs text-slate-500">
+                ${lateN ? `<span class="px-1.5 rounded-full bg-rose-100 text-rose-700 font-semibold" title="Concluídas depois do prazo">${lateN}</span>` : ''}
+                <span class="inline-flex items-center gap-1 text-emerald-700 font-semibold">${icon('check', 'w-3.5 h-3.5')}${list.length}</span>
+              </span>
+            </div>
+          </div>
+          <div class="col-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain" data-scroll-key="done|${esc(S.groupBy + '|' + k)}">
+            <div class="px-2 pb-2 pt-1 space-y-2">${list.map(a => cardHTML(a, { plain: true })).join('')}</div>
+          </div>
+        </div>`;
+    }).join('');
+    restoreBoardScroll('done-board');
   }
 
   function renderBusca() {
@@ -1056,7 +1138,7 @@
 
   // ----- Agrupamento (Quadro e Cronograma) -----
   const catId = name => { const c = S.categories.find(x => x.name === name); return c ? c.id : null; };
-  const groupKeyOf = a => S.groupBy === 'person' ? (a.responsible || '').trim() : (a.category || '');
+  const groupKeyOf = a => S.groupBy === 'person' ? canonPerson(a.responsible) : (a.category || '');
   function groupMeta(key) {
     if (S.groupBy === 'person') return { name: key || 'Eu', color: key ? personColor(key) : '#a5c8f5', person: true };
     return { name: key || 'Sem categoria', color: catColor(key), person: false };
@@ -1076,7 +1158,8 @@
     document.querySelectorAll('.group-toggle').forEach(e => e.innerHTML = b('category', 'Por categoria', 'board') + b('person', 'Por responsável', 'user'));
   }
 
-  function cardHTML(a) {
+  function cardHTML(a, opts = {}) {
+    const plain = !!(opts && opts.plain);
     const t = today();
     const done = isDone(a);
     const late = !done && a.dueDate && a.dueDate < t;
@@ -1084,7 +1167,12 @@
     const subsDone = subs.filter(x => x.status === 'done').length;
     const bits = [];
     if (!done && a.status === 'Em andamento') bits.push('<span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 font-medium">Em andamento</span>');
-    if (a.dueDate) bits.push(`<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded ${done ? 'text-slate-400' : late ? 'bg-rose-50 text-rose-700 font-medium' : a.dueDate === t ? 'bg-amber-50 text-amber-700 font-medium' : 'text-slate-500'}">${icon('calendar', 'w-3 h-3')}${dateLabel(a.dueDate)}</span>`);
+    if (done && a.completedAt) {
+      const cd = localDate(a.completedAt);
+      bits.push(`<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-medium" title="Concluída em">${icon('check', 'w-3 h-3')}${dateLabel(cd)}</span>`);
+      if (a.dueDate && cd > a.dueDate) bits.push(`<span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-600" title="Terminou depois do prazo">prazo ${fmtDM(a.dueDate)}</span>`);
+    }
+    if (a.dueDate && !done) bits.push(`<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded ${done ? 'text-slate-400' : late ? 'bg-rose-50 text-rose-700 font-medium' : a.dueDate === t ? 'bg-amber-50 text-amber-700 font-medium' : 'text-slate-500'}">${icon('calendar', 'w-3 h-3')}${dateLabel(a.dueDate)}</span>`);
     if (a.recurrence && a.recurrence.type && a.recurrence.type !== 'none') bits.push(`<span class="text-slate-400" title="${esc(recLabel(a.recurrence))}">${icon('repeat', 'w-3.5 h-3.5')}</span>`);
     if (subs.length) bits.push(`<span class="inline-flex items-center gap-1 text-slate-500">${icon('list', 'w-3 h-3')}${subsDone}/${subs.length}</span>`);
     if ((a.updates || []).length) bits.push(`<span class="inline-flex items-center gap-1 text-slate-500" title="${esc(lastUpdateLabel(a))}">${icon('message', 'w-3 h-3')}${a.updates.length}</span>`);
@@ -1092,20 +1180,36 @@
     const who = S.groupBy === 'category' && a.responsible ? avatar(a.responsible, 'w-6 h-6 text-[10px] ml-auto') : '';
     return `
       <div data-action="open" data-id="${esc(a.id)}" data-drag="${esc(a.id)}" draggable="true"
-        class="bg-white rounded-lg border border-slate-200 p-3 shadow-sm hover:shadow-md hover:border-slate-300 cursor-pointer transition ${done ? 'opacity-70' : ''}">
+        class="bg-white rounded-lg border border-slate-200 p-3 shadow-sm hover:shadow-md hover:border-slate-300 cursor-pointer transition ${done && !plain ? 'opacity-70' : ''}">
         <div class="flex items-start gap-2.5">
           <button data-action="toggle" data-id="${esc(a.id)}" aria-label="${done ? 'Reabrir' : 'Concluir'}"
             class="mt-0.5 w-5 h-5 rounded-full border-2 flex items-center justify-center flex-shrink-0 transition ${done ? 'bg-emerald-500 border-emerald-500 text-white' : late ? 'border-rose-400 hover:bg-rose-50' : 'border-slate-300 hover:border-brand-500 hover:bg-brand-50'}">
             ${done ? icon('check', 'w-3 h-3') : ''}
           </button>
-          <div class="flex-1 min-w-0 text-sm leading-snug ${done ? 'line-through text-slate-400' : 'text-slate-900 font-medium'}">${esc(a.title)}</div>
+          <div class="flex-1 min-w-0 text-sm leading-snug ${done && !plain ? 'line-through text-slate-400' : done ? 'text-slate-700 font-medium' : 'text-slate-900 font-medium'}">${esc(a.title)}</div>
           ${isImportant(a) ? `<span class="text-amber-400 flex-shrink-0">${icon('star', 'w-4 h-4', true)}</span>` : ''}
         </div>
         ${bits.length || who ? `<div class="flex flex-wrap items-center gap-1.5 mt-2.5 text-[11px] pl-7">${bits.join('')}${who}</div>` : ''}
       </div>`;
   }
 
+  const colScroll = {};
+  const boardScrollLeft = {};
+  function rememberBoardScroll(id = 'board') {
+    const board = document.getElementById(id);
+    if (!board) return;
+    boardScrollLeft[id] = board.scrollLeft;
+    board.querySelectorAll('[data-scroll-key]').forEach(el => { colScroll[el.dataset.scrollKey] = el.scrollTop; });
+  }
+  function restoreBoardScroll(id = 'board') {
+    const board = document.getElementById(id);
+    if (!board) return;
+    board.querySelectorAll('[data-scroll-key]').forEach(el => { const v = colScroll[el.dataset.scrollKey]; if (v) el.scrollTop = v; });
+    board.scrollLeft = boardScrollLeft[id] || 0;
+    fitBoard();
+  }
   function renderQuadro() {
+    rememberBoardScroll();
     renderGroupToggle();
     const t = today();
     const acts = S.activities.filter(a => !a.archived);
@@ -1132,7 +1236,7 @@
       const openKey = S.groupBy + '|' + k;
       const lateN = list.filter(a => a.dueDate && a.dueDate < t).length;
       return `
-        <div data-drop="${esc(k)}" class="board-col snap-start flex-shrink-0 w-[82vw] sm:w-72 rounded-xl flex flex-col transition" style="background:${m.color}33">
+        <div data-drop="${esc(k)}" class="board-col snap-start flex-shrink-0 w-[82vw] sm:w-72 max-h-full rounded-xl flex flex-col transition" style="background:${m.color}33">
           <div class="px-3 pt-2.5 pb-2 rounded-t-xl" style="border-top:4px solid ${m.color}">
             <div class="flex items-center justify-between gap-2">
               <span class="flex items-center gap-2 min-w-0 font-semibold text-sm text-slate-800">
@@ -1154,6 +1258,7 @@
               </button>` : ''}
             </div>
           </div>
+          <div class="col-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain" data-scroll-key="${esc(openKey)}">
           <div class="px-2 pb-2 space-y-2 min-h-[40px]">
             ${list.length ? list.map(cardHTML).join('') : '<p class="text-xs text-slate-400 text-center py-3">Nada aberto aqui</p>'}
           </div>
@@ -1164,8 +1269,23 @@
               </button>
               ${S.colDoneOpen[openKey] ? `<div class="space-y-2 mt-1">${done.map(cardHTML).join('')}</div>` : ''}
             </div>` : ''}
+          </div>
         </div>`;
     }).join('');
+    // Volta cada coluna para onde estava rolada
+    restoreBoardScroll('board');
+  }
+
+  // Ajusta o quadro à altura da tela (a barra de rolagem lateral fica sempre à vista)
+  function fitBoard() {
+    if (S.search.trim() || (S.view !== 'quadro' && S.view !== 'concluidas')) return;
+    const board = document.getElementById(S.view === 'quadro' ? 'board' : 'done-board');
+    if (!board) return;
+    const nav = document.querySelector('nav.fixed');
+    const navVisible = nav && getComputedStyle(nav).display !== 'none';
+    const bottomGap = navVisible ? nav.getBoundingClientRect().height + 8 : 12;
+    const top = board.getBoundingClientRect().top;
+    board.style.height = Math.max(320, Math.floor(window.innerHeight - top - bottomGap)) + 'px';
   }
 
   function renderGantt() {
@@ -1385,7 +1505,9 @@
       b.classList.toggle('text-brand-600', on); b.classList.toggle('text-slate-500', !on);
     });
 
-    document.getElementById('wrap').className = (view === 'quadro' || view === 'gantt') ? 'px-4 md:px-6 py-4 md:py-6' : 'max-w-3xl mx-auto px-4 md:px-6 py-4 md:py-6';
+    document.getElementById('wrap').className = (view === 'quadro' || view === 'gantt' || view === 'concluidas') ? 'px-4 md:px-6 py-4 md:py-6' : 'max-w-3xl mx-auto px-4 md:px-6 py-4 md:py-6';
+    document.getElementById('main').style.overflowY = (view === 'quadro' || view === 'concluidas') ? 'hidden' : '';
+    if (view === 'quadro' || view === 'concluidas') document.getElementById('main').scrollTop = 0;
     renderCatLists();
     if (view === 'hoje') renderHoje();
     else if (view === 'quadro') renderQuadro();
@@ -1519,7 +1641,7 @@
         <input id="sh-resp" list="resp-list" value="${esc(d.responsible)}" placeholder="Eu mesmo (deixe vazio)" class="w-full px-3 py-2 rounded-lg border border-slate-200 text-slate-700 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500" autocomplete="off">
         <datalist id="resp-list">${people().map(n => `<option value="${esc(n)}">`).join('')}</datalist>
         ${people().length ? `<div class="flex flex-wrap gap-1.5 mt-2">${['', ...people().slice(0, 6)].map(n => `
-          <button type="button" data-action="sh-resp" data-val="${esc(n)}" class="inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full text-xs font-medium border ${d.responsible.trim() === n ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'}">
+          <button type="button" data-action="sh-resp" data-val="${esc(n)}" class="inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full text-xs font-medium border ${(n ? personKey(d.responsible) === personKey(n) : !cleanName(d.responsible)) ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'}">
             ${n ? avatar(n, 'w-5 h-5 text-[9px]') : `<span class="w-5 h-5 rounded-full inline-flex items-center justify-center bg-brand-600 text-white">${icon('user', 'w-3 h-3')}</span>`}${n ? esc(n) : 'Eu'}
           </button>`).join('')}</div>` : ''}
       </div>
@@ -1645,7 +1767,7 @@
       dayOfMonth: d.recurrence.type === 'monthly' && a.dueDate ? parseYmd(a.dueDate).getDate() : null
     };
     a.description = d.description.trim();
-    const newResp = (d.responsible || '').trim();
+    const newResp = canonPerson(d.responsible);
     if (newResp !== (a.responsible || '') && Array.isArray(a.history)) a.history.push({ timestamp: now, action: newResp ? `Delegada para ${newResp}` : 'Responsável: eu' });
     a.responsible = newResp;
     a.subtasks = d.subtasks.map(s => ({ ...s, title: s.title.trim() }));
@@ -1755,7 +1877,7 @@
         if (S.view === 'quadro') S.boardMenuOpen = !S.boardMenuOpen; else S.boardMenuOpen = true;
         if (S.view !== 'quadro') setView('quadro'); else render();
         break;
-      case 'col-panel': S.colPanelOpen = !S.colPanelOpen; render(); break;
+      case 'col-panel': S.colPanelOpen = !S.colPanelOpen; render(); setTimeout(fitBoard, 0); break;
       case 'gantt-panel': S.ganttPanelOpen = !S.ganttPanelOpen; render(); break;
       case 'gantt-toggle': S.ganttCollapsed[el.dataset.key] = !S.ganttCollapsed[el.dataset.key]; render(); break;
       case 'gantt-collapse-all': S.ganttKeys.forEach(k => S.ganttCollapsed[k] = true); render(); break;
@@ -1783,12 +1905,12 @@
       case 'cobrar-atividade': {
         readSheet();
         const a = findAct(draft.id);
-        if (a) openCobranca(draft.responsible.trim(), [{ ...a, title: draft.title || a.title, dueDate: draft.dueDate || null, subtasks: draft.subtasks }]);
+        if (a) openCobranca(canonPerson(draft.responsible), [{ ...a, title: draft.title || a.title, dueDate: draft.dueDate || null, subtasks: draft.subtasks }]);
         break;
       }
       case 'cobrar-pessoa': {
         const name = el.dataset.key;
-        openCobranca(name, S.activities.filter(a => !a.archived && !isDone(a) && (a.responsible || '').trim() === name));
+        openCobranca(name, S.activities.filter(a => !a.archived && !isDone(a) && canonPerson(a.responsible) === name));
         break;
       }
       case 'msg-close': closeCobranca(); break;
@@ -1796,6 +1918,7 @@
       case 'msg-wa': updateWaLink(); logCobranca(); break;
       case 'toggle-done-today': S.showDoneToday = !S.showDoneToday; render(); break;
       case 'more-done': S.doneLimit += 60; render(); break;
+      case 'done-range': S.doneRange = el.dataset.val; render(); break;
       case 'toggle-search': {
         const w = document.getElementById('search-wrap');
         w.classList.toggle('hidden');
@@ -1945,7 +2068,26 @@
     toast(ok ? `Movida para ${groupMeta(key).name} ✓` : `Erro ao salvar (${lastError})`);
   });
   let resizeTimer = null;
-  window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (S.view === 'gantt') render(); }, 200); });
+  window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (S.view === 'gantt') render(); else fitBoard(); }, 150); });
+
+  // Computador: segurar e arrastar o fundo do quadro rola para os lados
+  ['board', 'done-board'].forEach(boardId => {
+    const board = document.getElementById(boardId);
+    let startX = 0, startLeft = 0, panning = false;
+    board.addEventListener('mousedown', e => {
+      if (e.button !== 0 || e.target.closest('[data-drag], button, input, a, .col-scroll')) return;
+      panning = true; startX = e.clientX; startLeft = board.scrollLeft;
+      board.classList.add('panning');
+    });
+    window.addEventListener('mousemove', e => { if (panning) board.scrollLeft = startLeft - (e.clientX - startX); });
+    window.addEventListener('mouseup', () => { if (panning) { panning = false; board.classList.remove('panning'); } });
+    // Roda do mouse sobre o cabeçalho das colunas ou o fundo: rola para os lados
+    board.addEventListener('wheel', e => {
+      if (e.target.closest('.col-scroll') || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      e.preventDefault();
+      board.scrollLeft += e.deltaY;
+    }, { passive: false });
+  });
 
   document.getElementById('quick-add').addEventListener('submit', e => {
     e.preventDefault();
